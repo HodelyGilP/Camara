@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CamSnap Selfie Auto (menos zoom)</title>
+  <style>
+    :root { --bg:#0b0b0f; --fg:#e7e7ea; }
+    * { box-sizing: border-box }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial; }
+    .stage { position: fixed; inset: 0; overflow: hidden; background:#000; }
+
+    /* MOSTRAR sin recorte (evita "zoom" tipo cover) */
+    video, img.photo {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      object-fit: contain;          /* << clave para no recortar */
+      background: #000;
+    }
+
+    /* Selfie en el PREVIEW únicamente (espejo visual) */
+    video { transform: scaleX(-1); }
+
+    /* La foto final NO lleva transform: ya sale espejada desde el canvas */
+    img.photo { display: none; }
+    img.photo.show { display: block; }
+
+    .error {
+      position: absolute; left: 50%; transform: translateX(-50%);
+      bottom: 18px; background: rgba(255,77,79,0.12); color: #ffd7d7;
+      border: 1px solid rgba(255,77,79,0.35); border-radius: 12px;
+      padding: 10px 14px; font-size: .95rem; display: none;
+    }
+    .error.show { display: inline-block; }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <video id="preview" playsinline autoplay muted></video>
+    <img id="photo" class="photo" alt="Foto capturada" />
+    <div class="error" id="error"></div>
+  </div>
+
+  <script>
+    const video  = document.getElementById('preview');
+    const photo  = document.getElementById('photo');
+    const errEl  = document.getElementById('error');
+    const stage  = document.getElementById('stage');
+    let stream;
+
+    function showError(msg){ errEl.textContent = msg; errEl.classList.add('show'); }
+
+    async function requestFullscreen(){
+      try{
+        if(!document.fullscreenElement){
+          if(stage.requestFullscreen) await stage.requestFullscreen();
+          else if(stage.webkitRequestFullscreen) await stage.webkitRequestFullscreen();
+        }
+      }catch(e){}
+    }
+
+    async function startCamera(){
+      // Pedimos resolución alta para evitar recortes internos
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width:  { ideal: 2560, max: 3840 },
+          height: { ideal: 1440, max: 2160 },
+          // intentamos el campo "zoom" si el dispositivo lo soporta después
+        },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+
+      // Intentar reducir el zoom si la cámara lo soporta (no todos los dispositivos lo permiten)
+      try {
+        const track = stream.getVideoTracks()[0];
+        const caps  = track.getCapabilities && track.getCapabilities();
+        if (caps && 'zoom' in caps) {
+          const minZoom = (typeof caps.zoom === 'object' && 'min' in caps.zoom) ? caps.zoom.min : caps.zoom;
+          await track.applyConstraints({ advanced: [{ zoom: minZoom }] });
+        }
+      } catch(e) {
+        // Silencioso: algunos navegadores no soportan zoom o constraints avanzados
+      }
+    }
+
+    function stopCamera(){
+      if (!stream) return;
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+
+    async function snapPhoto(){
+      // Asegura dimensiones válidas
+      if (!video.videoWidth) await new Promise(r => setTimeout(r, 150));
+      const w = video.videoWidth  || 1280;
+      const h = video.videoHeight || 720;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+
+      // Espejar SOLO en el canvas para igualar el preview selfie
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, w, h);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+      photo.src = dataUrl;
+      photo.classList.add('show');
+      video.style.display = 'none';
+
+      stopCamera();
+      requestFullscreen();
+    }
+
+    async function run(){
+      if (!('mediaDevices' in navigator && 'getUserMedia' in navigator.mediaDevices)) {
+        showError('Tu navegador no soporta getUserMedia.');
+        return;
+      }
+      try{
+        await startCamera();
+        // Espera corta para que autoexposición se estabilice
+        await new Promise(r => setTimeout(r, 2000));
+        await snapPhoto();
+      } catch(err){
+        showError('No pude acceder a la cámara: ' + err.message);
+      }
+    }
+
+    window.addEventListener('load', run);
+    video.setAttribute('playsinline',''); // iOS inline
+  </script>
+</body>
+</html>
